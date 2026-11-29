@@ -6,7 +6,7 @@
 
 DF 是 Android 的动态功能模块，可以随base一起安装也可以在运行时安装。
 
-以下是on-demand模块的整体流程：
+**on-demand模块的整体流程**
 
 1. 静态构建
    与基础模块一起打包进同一个 AAB。
@@ -20,9 +20,7 @@ DF 是 Android 的动态功能模块，可以随base一起安装也可以在运�
    模块可用后，再通知业务安装完成。
    动态模块的 Activity 还应在 `attachBaseContext()` 中调用 `SplitCompat.installActivity(this)`，其主要作用就是为该 Activity 补齐资源访问路径。
 
-
-
-为什么动态Activity还要调用`SplitCompat.installActivity`？
+**为什么动态Activity还要调用`SplitCompat.installActivity`？**
 
 资源相关类的持有关系：
 
@@ -38,6 +36,10 @@ ContextImpl
 因为Activity 初始化时，会向 `ResourcesManager` 请求适合自己的资源。`ResourcesManager` 根据 一些参数等生成 `ResourcesKey`，查询并复用对应的 `ResourcesImpl`；缓存未命中时，会创建新的 `ResourcesImpl` 和 `AssetManager`。
 
 在 SplitCompat 兼容加载阶段，动态模块的资源路径可能只被注入到 Application 使用的 `AssetManager` 中，尚未包含在系统创建其他资源对象时使用的路径信息里。因此，Activity 如果没有复用已注入的 `AssetManager`，就可能无法访问动态模块资源。
+
+> 比如，应用默认使用中文，只有“英文预览”这个 Activity 通过 `applyOverrideConfiguration()` 把自己的语言设为英文。
+>
+> 在 Android 14 中，语言配置参与 `ResourcesKey` 的匹配。这个 Activity 和 Application 的资源配置不同，系统会为它选用另一份 `ResourcesImpl`，两者的 `AssetManager` 也是不同的实例。
 
 `SplitCompat.installActivity(this)` 的作用，就是确保当前 Activity 实际使用的 `AssetManager` 包含动态模块的资源路径。
 
@@ -253,6 +255,34 @@ dependencies {
     </dist:install-time>
 </dist:delivery>
 ```
+
+## fuse
+
+以“扫码”动态功能模块为例，在 `feature-scan/src/main/AndroidManifest.xml` 中配置：
+
+```xml
+<manifest xmlns:dist="http://schemas.android.com/apk/distribution">
+    <dist:module dist:title="@string/feature_scan_title">
+        <dist:delivery>
+            <dist:on-demand />
+        </dist:delivery>
+
+        <dist:fusing dist:include="true" />
+    </dist:module>
+</manifest>
+```
+
+`feature_scan_title` 在基础 `app` 模块的 `res/values/strings.xml` 中定义：
+
+```xml
+<resources>
+    <string name="feature_scan_title">扫码</string>
+</resources>
+```
+
+它控制生成两类 APK 时是否把动态功能模块合进去：一类是供 API 20 及以下设备安装的独立 APK，另一类是 `bundletool` 生成的 Universal APK。`dist:include="true"` 表示合入，`false` 表示排除。
+
+举个例子，假设“扫码”模块配置了 `on-demand` 和 `fusing=true`。Android 4.4 手机安装应用时，扫码功能已经在安装包里；Android 14 手机通过 Google Play 正常安装时，仍然可以等用户首次点击“扫码”再下载模块。如果你用 `bundletool` 打一个 Universal APK 给测试同事，扫码功能也会包含在包里。
 
 ## 🌟on-demand、install-time、fuse共存关系
 

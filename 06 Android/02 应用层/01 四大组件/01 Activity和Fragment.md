@@ -19,7 +19,7 @@
 
 # 常见生命周期情况
 
- [03 [测试日志] Android生命周期.md](03 [测试日志] Android生命周期.md) 
+ [05 [测试日志] Android生命周期.md](05 [测试日志] Android生命周期.md) 
 
 # Activity启动模式
 

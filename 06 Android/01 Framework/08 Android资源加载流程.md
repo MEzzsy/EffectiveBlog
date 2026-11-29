@@ -2,7 +2,7 @@
 
 **整体流程**
 
-1. **构建打包**：生成资源 ID，通过 `R` 类供代码引用。`resources.arsc` 保存资源值、字符串池、配置及文件路径等；图片、编译后的布局 XML 等作为独立文件打包进 APK。
+1. 构建打包：生成资源 ID，通过 `R` 类供代码引用。`resources.arsc` 保存资源值、字符串池、配置及文件路径等；图片、编译后的布局 XML 等作为独立文件打包进 APK。
 2. 运行时，通过context获取资源，底层则通过AssetManager的getResourceValue方法。
 3. getResourceValue方法进入native层，根据资源 ID 和当前配置查询资源表，取得资源值或打开对应文件，再由上层完成解析、解码。
    - 由于应用可能由Base加多个Spilt Apk组成，资源来源于多个Apk，AssetManager通过`ApkAssets[] mApkAssets`来保存已加载的资源来源（native也会有对应的ApkAsset）。

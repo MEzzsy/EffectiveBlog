@@ -281,6 +281,47 @@ public boolean dispatchTouchEvent(MotionEvent event) {
 2.   如果OnTouchListener的onTouch返回false，那么继续执行View的onTouchEvent方法。
 3.   在View的onTouchEvent方法里，对Click进行了处理。如果直接重写onTouchEvent，而没有处理点击事件，那么OnClickListener将得不到回调。
 
+# View的enable对手势事件的影响
+
+调用 `setEnabled(false)` 后，触摸事件仍可分发到这个 View。`dispatchTouchEvent()` 会跳过 `OnTouchListener.onTouch()`，继续调用 `onTouchEvent()`。
+
+Android 14（API 34）的 `View.dispatchTouchEvent()` 在调用监听器前检查 `ENABLED`。
+
+```java
+ListenerInfo li = mListenerInfo;
+if (li != null && li.mOnTouchListener != null
+        && (mViewFlags & ENABLED_MASK) == ENABLED
+        && li.mOnTouchListener.onTouch(this, event)) {
+    result = true;
+}
+
+if (!result && onTouchEvent(event)) {
+    result = true;
+}
+```
+
+`View.onTouchEvent()` 默认会在禁用分支提前返回，跳过后面的点击和长按处理。返回值取决于三个点击标志，任一标志为 `true` 就消费事件。
+
+```java
+final int viewFlags = mViewFlags;
+final int action = event.getAction();
+
+final boolean clickable = ((viewFlags & CLICKABLE) == CLICKABLE
+        || (viewFlags & LONG_CLICKABLE) == LONG_CLICKABLE)
+        || (viewFlags & CONTEXT_CLICKABLE) == CONTEXT_CLICKABLE;
+
+if ((viewFlags & ENABLED_MASK) == DISABLED
+        && (mPrivateFlags4 & PFLAG4_ALLOW_CLICK_WHEN_DISABLED) == 0) {
+    if (action == MotionEvent.ACTION_UP && (mPrivateFlags & PFLAG_PRESSED) != 0) {
+        setPressed(false);
+    }
+    mPrivateFlags3 &= ~PFLAG3_FINGER_DOWN;
+    return clickable;
+}
+```
+
+例如，两个按钮重叠时，上层按钮即使被禁用，只要仍可点击，就会消费 `ACTION_DOWN`。这次点击既不会触发上层按钮的 `onClick()`，也不会传给下层按钮。
+
 # 事件分发例子
 
 https://blog.csdn.net/yyo201/article/details/107654346
