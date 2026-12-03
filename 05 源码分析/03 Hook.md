@@ -1,16 +1,8 @@
 # 🌟总结
 
-## Plt hook
+## PLT hook
 
-plt hook主要是通过修改函数地址来实现的。
-
-函数调用malloc，由于编译时malloc内存地址不可知，所以需要一个跳板（PLT) 去寻找真实的地址 (GOT)，真实的地址在so被加载时写入。
-
-然后把调用方 GOT 中对应的函数地址替换成自定义函数地址。
-
-```
-(test函数调用malloc) -> (指令跳到PLT表中) -> (运行时，malloc的真实地址记录在GOT表中)
-```
+Android 的 PLT hook 改写调用方 GOT 中保存的函数指针。以 `malloc` 为例，PLT 跳板每次调用都读取对应的指针，因此同一条调用指令可以转到 `my_malloc`。
 
 ## inline hook
 
@@ -49,9 +41,18 @@ Inline hook 就是在这个起点改指令：
 
 这样，程序虽然仍然调用原来的 `malloc` 地址，但 CPU 一到入口，就会按照修改后的指令跳到 `my_malloc`。
 
+# 动态链接和静态链接
+
+- 静态链接发生在构建阶段。链接器从静态库（`.a`）中取出所需的目标文件，把其中的代码合并到最终的可执行文件或共享库中。
+
+  - 在编译的时候就明确函数相对地址
+
+- 动态链接时，函数的实现保留在单独的共享库（`.so`）中。调用方保留对函数的引用，运行时由动态链接器找到函数的实际地址。
+
+
 # 代码
 
-libtest-hook.so的代码：
+`libtest-hook.so` 的源码片段如下。
 
 ```c++
 #include "TestHook.h"
@@ -64,7 +65,7 @@ void testHook(int &out) {
   delete i;
 }
 
-}  // namespace mezzsy
+}  // namespace mezzsy 
 ```
 
 # ELF
@@ -73,183 +74,18 @@ void testHook(int &out) {
 
 ELF（Executable and Linkable Format）是一种行业标准的二进制数据封装格式，主要用于封装可执行文件、动态库、object 文件和 core dumps 文件。
 
-其中最重要的部分是：ELF 文件头、SHT（section header table）、PHT（program header table）。
+其中最重要的部分是：SHT（section header table）、PHT（program header table）。
 
-## ELF 文件头
-
-ELF 文件的起始处，有一个固定格式的定长的文件头（32 位架构为 52 字节，64 位架构为 64 字节）。ELF 文件头以 magic number `0x7F 0x45 0x4C 0x46` 开始（其中后 3 个字节分别对应可见字符 `E` `L` `F`）。
-
-```
-libtest-hook.so 的 ELF 文件头信息：
-
-> readelf64 -h libtest-hook.so 
-ELF Header:
-  Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
-  Class:                             ELF64
-  Data:                              2's complement, little endian
-  Version:                           1 (current)
-  OS/ABI:                            UNIX - System V
-  ABI Version:                       0
-  Type:                              DYN (Shared object file)
-  Machine:                           AArch64
-  Version:                           0x1
-  Entry point address:               0xcfa0
-  Start of program headers:          64 (bytes into file)
-  Start of section headers:          1227280 (bytes into file)
-  Flags:                             0x0
-  Size of this header:               64 (bytes)
-  Size of program headers:           56 (bytes)
-  Number of program headers:         8
-  Size of section headers:           64 (bytes)
-  Number of section headers:         35
-  Section header string table index: 32
-```
-
-ELF 文件头中包含了 SHT 和 PHT 在当前 ELF 文件中的起始位置和长度。
-
-例如，libtest-hook.so 的 SHT 起始位置为 1227280，长度 64 字节；PHT 起始位置为 64，长度 56 字节。
-
-## SHT（section header table）
-
-ELF 以 section 为单位来组织和管理各种信息。ELF 使用 SHT 来记录所有 section 的基本信息。主要包括：section 的类型、在文件中的偏移量、大小、加载到内存后的虚拟内存相对地址、内存中字节的对齐方式等。
-
-```
-libtest-hook.so 的 SHT：
-
-> readelf64 -S libtest-hook.so
-There are 35 section headers, starting at offset 0x12ba10:
-
-Section Headers:
-  [Nr] Name              Type             Address           Offset
-       Size              EntSize          Flags  Link  Info  Align
-  [ 0]                   NULL             0000000000000000  00000000
-       0000000000000000  0000000000000000           0     0     0
-  [ 1] .note.gnu.build-i NOTE             0000000000000200  00000200
-       0000000000000024  0000000000000000   A       0     0     4
-  [ 2] .hash             HASH             0000000000000228  00000228
-       0000000000000988  0000000000000004   A       4     0     8
-  [ 3] .gnu.hash         GNU_HASH         0000000000000bb0  00000bb0
-       00000000000009f8  0000000000000000   A       4     0     8
-  [ 4] .dynsym           DYNSYM           00000000000015a8  000015a8
-       0000000000002058  0000000000000018   A       5     3     8
-  [ 5] .dynstr           STRTAB           0000000000003600  00003600
-       00000000000015f0  0000000000000000   A       0     0     1
-  [ 6] .gnu.version      VERSYM           0000000000004bf0  00004bf0
-       00000000000002b2  0000000000000002   A       4     0     2
-  [ 7] .gnu.version_r    VERNEED          0000000000004ea8  00004ea8
-       0000000000000040  0000000000000000   A       5     2     8
-  [ 8] .rela.dyn         RELA             0000000000004ee8  00004ee8
-       0000000000007710  0000000000000018   A       4     0     8
-  [ 9] .rela.plt         RELA             000000000000c5f8  0000c5f8
-       00000000000005b8  0000000000000018  AI       4    20     8
-  [10] .plt              PROGBITS         000000000000cbb0  0000cbb0
-       00000000000003f0  0000000000000010  AX       0     0     16
-  [11] .text             PROGBITS         000000000000cfa0  0000cfa0
-       0000000000017f68  0000000000000000  AX       0     0     4
-  [12] .rodata           PROGBITS         0000000000024f08  00024f08
-       0000000000002499  0000000000000000   A       0     0     8
-  [13] .eh_frame_hdr     PROGBITS         00000000000273a4  000273a4
-       0000000000000cfc  0000000000000000   A       0     0     4
-  [14] .eh_frame         PROGBITS         00000000000280a0  000280a0
-       00000000000038e8  0000000000000000   A       0     0     8
-  [15] .gcc_except_table PROGBITS         000000000002b988  0002b988
-       000000000000039c  0000000000000000   A       0     0     4
-  [16] .note.android.ide NOTE             000000000002bd24  0002bd24
-       0000000000000098  0000000000000000   A       0     0     4
-  [17] .fini_array       FINI_ARRAY       000000000002d048  0002c048
-       0000000000000010  0000000000000008  WA       0     0     8
-  [18] .data.rel.ro      PROGBITS         000000000002d058  0002c058
-       0000000000002b08  0000000000000000  WA       0     0     8
-  [19] .dynamic          DYNAMIC          000000000002fb60  0002eb60
-       00000000000001e0  0000000000000010  WA       5     0     8
-  [20] .got              PROGBITS         000000000002fd40  0002ed40
-       00000000000002c0  0000000000000008  WA       0     0     8
-  [21] .data             PROGBITS         0000000000030000  0002f000
-       0000000000000028  0000000000000000  WA       0     0     8
-  [22] .bss              NOBITS           0000000000030030  0002f028
-       0000000000000480  0000000000000000  WA       0     0     16
-  [23] .comment          PROGBITS         0000000000000000  0002f028
-       00000000000000dc  0000000000000001  MS       0     0     1
-  [24] .debug_aranges    PROGBITS         0000000000000000  0002f104
-       0000000000000060  0000000000000000           0     0     1
-  [25] .debug_info       PROGBITS         0000000000000000  0002f164
-       0000000000044ce4  0000000000000000           0     0     1
-  [26] .debug_abbrev     PROGBITS         0000000000000000  00073e48
-       0000000000003308  0000000000000000           0     0     1
-  [27] .debug_line       PROGBITS         0000000000000000  00077150
-       0000000000017a5f  0000000000000000           0     0     1
-  [28] .debug_str        PROGBITS         0000000000000000  0008ebaf
-       00000000000213a7  0000000000000001  MS       0     0     1
-  [29] .debug_loc        PROGBITS         0000000000000000  000aff56
-       000000000004b13f  0000000000000000           0     0     1
-  [30] .debug_macinfo    PROGBITS         0000000000000000  000fb095
-       000000000000000e  0000000000000000           0     0     1
-  [31] .debug_ranges     PROGBITS         0000000000000000  000fb0a3
-       0000000000019870  0000000000000000           0     0     1
-  [32] .shstrtab         STRTAB           0000000000000000  0012b8a5
-       0000000000000167  0000000000000000           0     0     1
-  [33] .symtab           SYMTAB           0000000000000000  00114918
-       000000000000b8e0  0000000000000018          34   1630     8
-  [34] .strtab           STRTAB           0000000000000000  001201f8
-       000000000000b6ad  0000000000000000           0     0     1
-```
-
-比较重要，且和 hook 关系比较大的几个 section 是：
-
-- `.dynstr`：保存了所有的字符串常量信息。
-- `.dynsym`：保存了符号（symbol）的信息（符号的类型、起始地址、大小、符号名称在 `.dynstr` 中的索引编号等）。函数也是一种符号。
-- `.text`：程序代码经过编译后生成的机器指令。
-- `.dynamic`：供动态链接器使用的各项信息，记录了当前 ELF 的外部依赖，以及其他各个重要 section 的起始位置等信息。
-- `.got`：Global Offset Table。用于记录外部调用的入口地址。动态链接器（linker）执行重定位（relocate）操作时，这里会被填入真实的外部调用的绝对地址。
-- `.plt`：Procedure Linkage Table。外部调用的跳板，主要用于支持 lazy binding 方式的外部调用重定位。（Android 目前只有 MIPS 架构支持 lazy binding）
-- `.rel.plt`：对外部函数直接调用的重定位信息。
-- `.rel.dyn`：除 `.rel.plt` 以外的重定位信息。（比如通过全局函数指针来调用外部函数）
-
-## PHT（program header table）
-
-ELF 被加载到内存时，是以 segment 为单位的。一个 segment 包含了一个或多个 section。ELF 使用 PHT 来记录所有 segment 的基本信息。主要包括：segment 的类型、在文件中的偏移量、大小、加载到内存后的虚拟内存相对地址、内存中字节的对齐方式等。
-
-```
-libtest-hook.so 的 PHT：
-> readelf64 -l libtest-hook.so
-
-Elf file type is DYN (Shared object file)
-Entry point 0xcfa0
-There are 8 program headers, starting at offset 64
-
-Program Headers:
-  Type           Offset             VirtAddr           PhysAddr
-                 FileSiz            MemSiz              Flags  Align
-  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000
-                 0x000000000002bdbc 0x000000000002bdbc  R E    1000
-  LOAD           0x000000000002c048 0x000000000002d048 0x000000000002d048
-                 0x0000000000002fe0 0x0000000000003468  RW     1000
-  DYNAMIC        0x000000000002eb60 0x000000000002fb60 0x000000000002fb60
-                 0x00000000000001e0 0x00000000000001e0  RW     8
-  NOTE           0x0000000000000200 0x0000000000000200 0x0000000000000200
-                 0x0000000000000024 0x0000000000000024  R      4
-  NOTE           0x000000000002bd24 0x000000000002bd24 0x000000000002bd24
-                 0x0000000000000098 0x0000000000000098  R      4
-  GNU_EH_FRAME   0x00000000000273a4 0x00000000000273a4 0x00000000000273a4
-                 0x0000000000000cfc 0x0000000000000cfc  R      4
-  GNU_STACK      0x0000000000000000 0x0000000000000000 0x0000000000000000
-                 0x0000000000000000 0x0000000000000000  RW     10
-  GNU_RELRO      0x000000000002c048 0x000000000002d048 0x000000000002d048
-                 0x0000000000002fb8 0x0000000000002fb8  R      1
-
- Section to Segment mapping:
-  Segment Sections...
-   00     .note.gnu.build-id .hash .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn .rela.plt .plt .text .rodata .eh_frame_hdr .eh_frame .gcc_except_table .note.android.ident 
-   01     .fini_array .data.rel.ro .dynamic .got .data .bss 
-   02     .dynamic 
-   03     .note.gnu.build-id 
-   04     .note.android.ident 
-   05     .eh_frame_hdr 
-   06     
-   07     .fini_array .data.rel.ro .dynamic .got 
-```
-
-所有类型为 `PT_LOAD` 的 segment 都会被动态链接器（linker）映射（mmap）到内存中。
+- SHT：ELF 以 section 为单位来组织和管理各种信息。ELF 使用 SHT 来记录所有 section 的基本信息。主要包括：section 的类型、在文件中的偏移量、大小、加载到内存后的虚拟内存相对地址、内存中字节的对齐方式等。比较重要，且和 hook 关系比较大的几个 section 是：
+  - `.dynstr`：保存了所有的字符串常量信息。
+  - `.dynsym`：保存了符号（symbol）的信息（符号的类型、起始地址、大小、符号名称在 `.dynstr` 中的索引编号等）。函数也是一种符号。
+  - `.text`：程序代码经过编译后生成的机器指令。
+  - `.dynamic`：供动态链接器使用的各项信息，记录了当前 ELF 的外部依赖，以及其他各个重要 section 的起始位置等信息。
+  - `.got`：Global Offset Table。用于记录外部调用的入口地址。动态链接器（linker）执行重定位（relocate）操作时，这里会被填入真实的外部调用的绝对地址。
+  - `.plt`：Procedure Linkage Table。外部调用的跳板，主要用于支持 lazy binding 方式的外部调用重定位。（Android 目前只有 MIPS 架构支持 lazy binding）
+  - `.rel.plt`：对外部函数直接调用的重定位信息。
+  - `.rel.dyn`：除 `.rel.plt` 以外的重定位信息。（比如通过全局函数指针来调用外部函数）
+- PHT：ELF 被加载到内存时，是以 segment 为单位的。一个 segment 包含了一个或多个 section。ELF 使用 PHT 来记录所有 segment 的基本信息。主要包括：segment 的类型、在文件中的偏移量、大小、加载到内存后的虚拟内存相对地址、内存中字节的对齐方式等。
 
 ## 连接视图（Linking View）和执行视图（Execution View）
 
@@ -299,54 +135,94 @@ Dynamic section at offset 0x2eb60 contains 26 entries:
  0x0000000000000000 (NULL)               0x0
 ```
 
-# 动态链接器（linker）
+# PLT hook
 
-安卓中的动态链接器程序是 linker。动态链接（比如执行 dlopen）的大致步骤是：
+## PLT 和 GOT 的内容与写入时机
 
-1. 检查已加载的 ELF 列表。（如果 libtest-hook.so 已经加载，就不再重复加载了，仅把 libtest-hook.so 的引用计数加一，然后直接返回。）
+| 表 | 存什么 | 什么时候写入 |
+| --- | --- | --- |
+| PLT（Procedure Linkage Table，过程链接表） | 可执行的跳板指令。`malloc@plt` 负责从 GOT 读取地址，再跳到该地址执行。 | **链接时**，链接器生成跳板指令，写入调用方 ELF 的 `.plt` 节。 |
+| GOT（Global Offset Table，全局偏移表） | 函数或数据的地址。本例中，`malloc` 对应的表项保存它的运行时地址。 | **链接时**，链接器为 `malloc` 分配表项并生成重定位记录。**加载时**，Android 动态链接器解析 `malloc`，把实际地址写入内存中的表项。 |
 
-2. 从 libtest-hook.so 的 .dynamic section 中读取 libtest-hook.so 的外部依赖的 ELF 列表，从此列表中剔除已加载的 ELF，最后得到本次需要加载的 ELF 完整列表（包括 libtest-hook.so 自身）。
+## 函数调用基本原理
 
-3. 逐个加载列表中的 ELF。加载步骤：
+假设一个 Android 原生可执行文件在 `main` 中调用 `malloc(4)`，且这次调用经过 PLT。把同一次调用在 Hook 前后各走一遍：
 
-   - 用 mmap 预留一块足够大的内存，用于后续映射 ELF。（MAP_PRIVATE 方式）
-
-   - 读 ELF 的 PHT，用 mmap 把所有类型为 PT_LOAD 的 segment 依次映射到内存中。
-
-   - 从 .dynamic segment 中读取各信息项，主要是各个 section 的虚拟内存相对地址，然后计算并保存各个 section 的虚拟内存绝对地址。
-
-   - 执行重定位操作（relocate），这是最关键的一步。重定位信息可能存在于下面的一个或多个 secion 中：.rel.plt, .rela.plt, .rel.dyn, .rela.dyn, .rel.android, .rela.android。动态链接器需要逐个处理这些 .relxxx section 中的重定位诉求。根据已加载的 ELF 的信息，动态链接器查找所需符号的地址（比如 libtest-hook.so 的符号 malloc），找到后，将地址值填入 .relxxx 中指明的目标地址中，这些“目标地址”一般存在于.got 或 .data 中。
-
-   - ELF 的引用计数加一。
-
-4. 逐个调用列表中 ELF 的构造函数（constructor），这些构造函数的地址是之前从 .dynamic segment 中读取到的（类型为 DT_INIT 和 DT_INIT_ARRAY）。各 ELF 的构造函数是按照依赖关系逐层调用的，先调用被依赖 ELF 的构造函数，最后调用 libtest-hook.so 自己的构造函数。（ELF 也可以定义自己的析构函数（destructor），在 ELF 被 unload 的时候会被自动调用）
-     等一下！我们似乎发现了什么！再看一遍重定位操作（relocate）的部分。难道我们只要从这些 .relxxx 中获取到“目标地址”，然后在“目标地址”中重新填上一个新的函数地址，这样就完成 hook 了吗？也许吧。
-
-# Hook
-
-看一下 `.rel.plt`：
-
-```
-readelf64 -r libtest-hook.so
-
-Relocation section '.rela.plt' at offset 0xc5f8 contains 61 entries:
-  Offset          Info           Type           Sym. Value    Sym. Name + Addend
-00000002fef8  001f00000402 R_AARCH64_JUMP_SL 0000000000000000 malloc@LIBC + 0
+```text
+Hook 前：main → .plt 中的 malloc@plt 跳板 → 从 .got 或 .got.plt 读取指针 → libc.so 中的 malloc
+Hook 后：main → .plt 中的 malloc@plt 跳板 → 从同一表项读取指针          → my_malloc
 ```
 
-`malloc` 的地址存放在 `2fef8` 里，但是不能直接用这个地址：
+1. **`main` 调用跳板。** 链接生成可执行文件时，链接器已经确定 `malloc@plt` 在文件映像中的位置，因此可以生成跳到该入口的调用指令。
+2. **跳板读取函数指针。** `.plt` 中存放可执行指令。轮到 `malloc@plt` 执行时，它从调用方的 GOT 表项读取一个地址。根据链接布局，这个表项可能在 `.got` 或 `.got.plt` 中。
+3. **CPU 跳到指针指向的函数。** Android 动态链接器在加载时已把解析到的 `malloc` 地址填入表项，所以正常调用会进入 `libc.so` 的 `malloc`。PLT hook 把表项的值换成 `my_malloc` 的地址，下一次经过这个跳板的调用就会进入 `my_malloc`。
 
-1. `2fef8` 是个相对内存地址，需要把它换算成绝对地址。
-2. `2fef8` 对应的绝对地址很可能没有写入权限，直接对这个地址赋值会引起段错误。
-3. 新的函数地址即使赋值成功了，`my_malloc` 也不会被执行，因为处理器有指令缓存（instruction cache）。
+这个表项属于**发起调用的 ELF 模块**。上图的调用方是 `main` 所在的可执行文件。下文的 `readelf` 输出取自另一个调用方 `libtest-hook.so`，其中的偏移都属于这个 `.so`。改写它的表项，只会影响经过该表项的调用。
 
-## 计算绝对地址
+### 🌟小结
 
-### 获取基地址
+由于编译链接时，调用方不确定目标函数的绝对地址，所以通过跳板（PLT表）从 GOT 表项中读取地址，再跳转到该地址。GOT表存放的是实际运行地址，在动态链接时写入。
 
-在进程的内存空间中，各种 ELF 的加载地址是随机的，只有在运行时才能拿到加载地址，也就是基地址。调用 `dl_iterate_phdr`来获取基地址。
+### GOT 已经保存了函数地址，为什么还要经过 PLT？
 
-### 内存访问权限
+**GOT 负责存地址，PLT 提供“读出地址再跳转”的指令。** 以 Android ARM64 为例，`main` 里的 `bl malloc@plt` 是一条直接调用指令，只会跳到指定位置。到了 `malloc@plt`，跳板才从 GOT 表项中读出 `malloc` 的地址，再跳到该地址执行。
+
+调用点也可以自己从 GOT 读取函数地址，再通过寄存器间接调用。采用 PLT 的好处是，同一个模块里多处调用 `malloc` 时，每处只需一条 `bl malloc@plt`，读取 GOT 和跳转的指令可以共用一份。即使 Android 在加载时就填好了 GOT，这段跳板仍然有用。
+
+如果 `main` 直接通过 GOT 调用 `malloc(4)`，调用点的 ARM64 指令可以写成这样：
+
+```asm
+mov  x0, #4                        // 第一个参数：申请 4 字节
+adrp x16, :got:malloc              // x16 = malloc 的 GOT 表项所在页的地址
+ldr  x16, [x16, :got_lo12:malloc]  // 加上页内偏移，从表项读出 malloc 的函数地址
+blr  x16                           // 保存返回地址，调用 x16 指向的 malloc
+```
+
+这里的 `ldr` 完成了一次内存读取。执行完它，`x16` 中就是 `malloc` 在本次进程中的实际地址。`blr` 把下一条指令的地址存入 `x30`，因此 `malloc` 返回后会回到 `main` 的调用点之后，返回的内存指针位于 `x0`。
+
+同样是 `malloc(4)`，经过 PLT 时，调用点和跳板各自执行的伪代码如下。
+
+```text
+main 的调用点：
+    x0 = 4
+    bl malloc@plt             // 调用跳板，把下一条指令的地址保存到 x30
+    result = x0               // malloc 返回后，从这里继续
+
+malloc@plt 跳板：
+    x17 = 读取 GOT 中 malloc 表项的值
+    br x17                    // 跳到 malloc，保留 x30 中的返回地址
+```
+
+这里跳板用 `br`，因为 `main` 的 `bl` 已经保存了返回地址。`malloc` 执行完毕后直接返回 `main`。同一模块中的其他调用点也可以用一条 `bl malloc@plt` 复用这个跳板。
+
+## PLT hook具体实现
+
+### 基本思路
+
+PLT hook基本思路就是将GOT表中的目标函数地址修改为hook函数地址。
+
+### 计算绝对地址
+
+1. 获取目标so的基地址
+   在进程的内存空间中，各种 ELF 的加载地址是随机的，只有在运行时才能拿到加载地址，也就是基地址。调用 `dl_iterate_phdr`来获取基地址。
+
+2. 找到目标 so 的动态段
+
+   第 1 步中的目标 so 是发起调用的模块。`dl_iterate_phdr` 的回调还会提供它的程序头表，从中找到类型为 `PT_DYNAMIC` 的程序头，就能读取这个模块在内存中的动态链接信息。
+
+3. 按函数名找到对应的 PLT 重定位记录
+
+   通过动态段中的 `DT_JMPREL` 找到 PLT 重定位表。每条记录的 `r_info` 包含符号索引，按索引查动态符号表，再用符号的 `st_name` 查动态字符串表，就能读出函数名。函数名与目标匹配的 `JUMP_SLOT` 记录给出了要找的 GOT 表项。
+
+4. 计算 GOT 表项的绝对地址
+
+   取匹配记录的 `r_offset`，用第 1 步得到的加载基址 `dlpi_addr` 加上它，就得到 GOT 表项在当前进程中的地址。**从这个地址读出的指针**，才是调用方当前使用的函数地址。（注意，这里计算的是 GOT 表项自身的地址，这个地址存放的是目标函数的绝对地址）
+
+5. 明确 Hook 要替换的值
+
+   对可写的 GOT 表项，先保存原函数指针，再把表项的值替换为签名相同的 Hook 函数指针。下次调用时，PLT 跳板仍读取同一个表项，随后跳到 Hook 函数。若表项受 RELRO 只读保护，直接写入会触发写保护。
+
+#### 内存访问权限
 
 如果要执行 hook，就需要写入的权限，可以使用 `mprotect` 来完成：
 
@@ -355,19 +231,13 @@ Relocation section '.rela.plt' at offset 0xc5f8 contains 61 entries:
 int mprotect(void *addr, size_t len, int prot);
 ```
 
-注意修改内存访问权限时，只能以“页”为单位。`mprotect` 的详细说明见 [这里](http://man7.org/linux/man-pages/man2/mprotect.2.html)。
+注意修改内存访问权限时，只能以“页”为单位。
 
-### 指令缓存
+#### GOT 表项与指令缓存
 
-注意 `.got` 和 `.data` 的 section 类型是 `PROGBITS`，也就是执行代码。处理器可能会对这部分数据做缓存。修改内存地址后，需要清除处理器的指令缓存，让处理器重新从内存中读取这部分指令。方法是调用 `__builtin___clear_cache`：
+PLT 跳板执行的是 `.plt` 中的指令，读取的是 GOT 中的指针数据。下方示例调用了 `__builtin___clear_cache`。仅更新 GOT 指针时无需清理指令缓存。指令缓存的一致性问题出现在改写机器指令的场景，例如前面介绍的 inline hook。
 
-```
-void __builtin___clear_cache (char *begin, char *end);
-```
-
-注意清除指令缓存时，也只能以“页”为单位。`__builtin___clear_cache` 的详细说明见 [这里](https://gcc.gnu.org/onlinedocs/gcc/Other-Builtins.html)。
-
-## 完整代码
+#### 完整代码
 
 ```c++
 void testPltHook() {
@@ -430,42 +300,86 @@ void pltHookMalloc() {
 2023-07-31 11:40:50.401 28194-28194/com.mezzsy.myapplication I/NDK_DEMO: testPltHook i=123
 ```
 
-# PLT和GOT
 
-编译器在生成so时并不知道malloc的绝对内存地址，而运行时无法修改代码段 (so是共享库，如果修改了代码段，就无法做到所有进程共享一个so文件），只能将malloc重定位到数据段。同时生成一小段代码，这部分代码调用真实的malloc函数，调用malloc的地方替换为调用这一小段代码。ELF使用GOT和PLT辅助执行运行时重定位。
 
-PLT主要用于外部调用重定位，它只是一个跳板，帮助跳到正确的符号地址。（这种技术称之为“蹦床”）。
+# 动态链接器（linker）
 
-PLT跳到了GOT。 GOT (Global Offset Table)记录了外部调用的绝对地址。在动态链接器执行重定位操作时，GOT会被填入真实的外部调用的绝对地址（汇编中的GOT并没有实际意义）。
+安卓中的动态链接器程序是 linker。动态链接（比如执行 dlopen）的大致步骤是：
 
-## 问题1
+1. 检查已加载的 ELF 列表。（如果 libtest-hook.so 已经加载，就不再重复加载了，仅把 libtest-hook.so 的引用计数加一，然后直接返回。）
 
-既然GOT记录了绝对内存地址，那么为什么函数不直接跳转到GOT，而是多一步PLT？
+2. 从 libtest-hook.so 的 .dynamic section 中读取 libtest-hook.so 的外部依赖的 ELF 列表，从此列表中剔除已加载的 ELF，最后得到本次需要加载的 ELF 完整列表（包括 libtest-hook.so 自身）。
 
-程序运行过程中，可能很多函数在程序执行完时都不会被用到，所以ELF采用了延迟绑定(Lazy Binding)的做法。即：当函数第一次被用到时才进行绑定，如果没有用到则不进行鄉定。PLT就是为了实现延迟绑定。
+3. 逐个加载列表中的 ELF。加载步骤：
 
-参考：https://blog.csdn.net/u014377094/article/details/124391914
+   - 用 mmap 预留一块足够大的内存，用于后续映射 ELF。（MAP_PRIVATE 方式）
 
-首次调用：
+   - 读 ELF 的 PHT，用 mmap 把所有类型为 PT_LOAD 的 segment 依次映射到内存中。
 
-1. 调用plt相对应项 
-2. 进入got后又跳转回到plt表 
-3. 跳转到plt表首项 
-4. 调用_dl_runtime_resolve，got表对应项刷新 
-5. 完成调用
+   - 从 .dynamic segment 中读取各信息项，主要是各个 section 的虚拟内存相对地址，然后计算并保存各个 section 的虚拟内存绝对地址。
 
-后续调用：
+   - 执行重定位操作（relocate），这是最关键的一步。重定位信息可能存在于下面的一个或多个 secion 中：.rel.plt, .rela.plt, .rel.dyn, .rela.dyn, .rel.android, .rela.android。动态链接器需要逐个处理这些 .relxxx section 中的重定位诉求。根据已加载的 ELF 的信息，动态链接器查找所需符号的地址（比如 libtest-hook.so 的符号 malloc），找到后，将地址值填入 .relxxx 中指明的目标地址中，这些“目标地址”一般存在于.got 或 .data 中。
 
-1. 调用plt相对应项 
-2. 获得got表对应项 
-3. 完成调用
+   - ELF 的引用计数加一。
 
-## 问题2
+4. 逐个调用列表中 ELF 的构造函数（constructor），这些构造函数的地址是之前从 .dynamic segment 中读取到的（类型为 DT_INIT 和 DT_INIT_ARRAY）。各 ELF 的构造函数是按照依赖关系逐层调用的，先调用被依赖 ELF 的构造函数，最后调用 libtest-hook.so 自己的构造函数。（ELF 也可以定义自己的析构函数（destructor），在 ELF 被 unload 的时候会被自动调用）
+     等一下！我们似乎发现了什么！再看一遍重定位操作（relocate）的部分。难道我们只要从这些 .relxxx 中获取到“目标地址”，然后在“目标地址”中重新填上一个新的函数地址，这样就完成 hook 了吗？也许吧。
 
-在Android的动态链接过程中提到了会将函数地址填入到GOT中，这不是和延迟鄉定矛盾了？
+# inline hook
 
-Android的动态链接器采用的不是linux中的链接器，而是Android自带的linker。linker并没有使用延时绑定的技巧，而是在装载时将所有引用的函数地址都解析出来了。
+## 函数入口和跳板分别存放什么
 
-因为Android的所有用户进程都是fork出来的，在zygote进程中将所有地址都解析出来后，fork出的子进程就可以直接使用了，如果再延时绑定反而更浪费时间。
+以 Android 上的 `malloc(4)` 为例。进入 `libc.so` 的 `malloc` 时，CPU 从函数入口开始执行机器指令。Inline hook 改写这个入口处的一段指令，使执行流转到签名相同的 `my_malloc`。如果 `my_malloc` 还要使用原来的内存分配逻辑，就需要一个能调用原实现的入口。
 
-另外PLT的实现方式也有区别：Linux平台下PLT的做法是第一次绑定，后续直接调用；而Android的PLT是直接跳到GOT。
+| 位置 | 存放的内容 | 何时确定 |
+| --- | --- | --- |
+| `malloc` 入口 | 原本是 `malloc` 开头的机器指令，安装 Hook 后是转向 `my_malloc` 的指令。 | 原指令随 `libc.so` 构建生成，入口的实际地址在加载时确定，入口指令在安装 Hook 时改变。 |
+| `my_malloc` | 自定义函数的代码，接收原调用方传入的 `size_t` 参数，并按原签名返回指针。 | 随定义它的模块构建生成。 |
+| 原函数跳板（trampoline） | 执行与原入口被覆盖部分等价的指令，并衔接 `malloc` 剩余的代码。 | 安装 Hook 时准备，供 `my_malloc` 调用原实现。 |
+
+## 具体实现
+
+1. inline hook 时，把目标函数入口处的若干条指令改成跳转到 Hook 函数的指令。以后调用目标函数，CPU 一到入口就会转去执行 Hook 函数。
+2. Hook 函数需要调用原实现时，它调用原函数跳板（trampoline）。跳板执行与被覆盖指令等价的逻辑，再跳到原函数中第一条未被覆盖的指令，从那里继续执行。
+
+这样就避开了已经改写的入口。要是 Hook 函数直接调用原入口，又会跳回 Hook 函数，形成递归。
+
+### 指令读取
+
+ShadowHook 读取函数指令，用的就是 **C 的内存读取**。在 Android ARM64 上，一条指令占 4 字节。拿到函数入口地址 `target_addr` 后，读取第一条指令的核心代码可以写成：
+
+```
+// target_addr 是当前进程中目标函数的入口地址，所在内存可读
+uint32_t first_instruction = *(const uint32_t *)target_addr;
+```
+
+`(const uint32_t *)target_addr` 把入口地址当作指向 32 位数据的指针，前面的 `*` 表示读取该地址处的 4 字节。例如，入口处的字节是 `00 04 00 11`，在小端 ARM64 上读出的值就是 `0x11000400`，对应指令 `add w0, w0, #1`。这次读取只会得到机器码，不会执行加法。
+
+### 指令执行
+
+**读取指令用指针解引用，执行指令则要让 CPU 跳到那段代码的地址。** 在 native C 里，最直接的写法就是**调用函数指针**。
+
+沿用前面的 `demo` 示例。假设 `original_entry` 是 ShadowHook 提供的跳板入口，跳板已经位于可执行内存中：
+
+```
+typedef int (*DemoFn)(int);
+
+DemoFn original_demo = (DemoFn)original_entry;  // 告诉编译器函数签名
+int result = original_demo(3);                  // 这一行使 CPU 进入跳板
+```
+
+对应的 ARM64 指令可以简化为：
+
+```
+mov w0, #3    // 第一个参数放入 w0
+blr x8        // 假设 x8 保存跳板地址：记下返回地址，跳到 x8
+```
+
+关键是 `blr x8`。执行它以后，**CPU 的下一条指令就从 `x8` 指向的地址取**。于是 CPU 先执行跳板里的入口指令，再沿着跳板末尾的跳转，回到原函数第一条未被覆盖的指令，继续往下执行。原函数最后执行 `ret`，结果就返回到 `original_demo(3)` 的调用处。
+
+
+# PLT 和 GOT
+
+## Android 何时把函数地址填入 GOT？
+
+Android 的动态链接器采用立即绑定。加载调用方时，它就解析外部函数并填写相应的表项，因此第一次和后续的 `malloc` 调用走的是同一条路径。在支持延迟绑定的其他 ELF 环境中，第一次调用可以先触发符号解析，再将结果填入 GOT 供后续调用使用。[Android bionic 对绑定时机的说明](https://android.googlesource.com/platform/bionic/+/main/libc/include/dlfcn.h)
