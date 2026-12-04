@@ -516,6 +516,29 @@ eventfd 变为可读，epoll_wait() 返回
 Looper 消费通知，继续检查消息队列
 ```
 
+下面用伪代码展开内核如何让 Looper 睡眠和醒来。这里的 `wakeFd` 是 Looper 内部用于唤醒线程的 eventfd。
+
+```text
+// Looper 初始化时，通过 epoll_ctl 注册对 wakeFd 可读事件的监听
+epoll_ctl(ep, ADD, wakeFd, EPOLLIN):
+    在 wakeFd 的等待队列上注册内核回调 ep_poll_callback
+    如果 wakeFd 已经可读，将它的监听项加入 ep.就绪链表（去重）
+
+// Looper 线程调用 epoll_wait 时进入内核
+epoll_wait(ep, events, maxevents, timeout):
+    等待条件(ep.等待队列, 条件 = ep.就绪链表非空, 超时 = timeout)
+    从就绪链表中复查监听项，将仍然就绪的事件复制到 events，最多 maxevents 个
+    返回复制的事件数  // 超时且没有就绪事件时返回 0
+
+// 其他线程调用 nativeWake()，向 wakeFd 写入 1
+// 内核增加 eventfd 计数，使 wakeFd 可读，并触发注册好的回调
+ep_poll_callback(wakeFd):
+    将 wakeFd 的监听项加入 ep.就绪链表（去重）
+    唤醒在 ep.等待队列上休眠的线程
+```
+
+`等待条件` 把检查就绪链表和进入休眠放在一起表达。若通知先到，Looper 会看到就绪项并直接处理。若 Looper 准备休眠，内核会协调等待入队和条件复查，避免通知恰好在这期间到达而被错过。Looper 醒来后只需检查就绪链表，无需遍历所有注册的 fd。
+
 ### write fd
 
 write fd需要其它线程调用。如果write了，那么epoll_wait是会返回对应的event的。
@@ -730,6 +753,10 @@ Done: ;
 ## 总结
 
 Android的消息循环主要是Java层，不过在Java层的消息空闲期，也会通过nativePollOnce进行native层的消息循环。
+
+## epoll_wait
+
+`epoll_wait` 是 Linux 提供的系统调用，让一个线程可以同时等待多个文件描述符（fd）上的事件。如果某个被监听的 fd 已经就绪，比如有数据可读，它就立即返回就绪事件；如果都没就绪，线程就可以休眠，把 CPU 让给其他线程。
 
 # Handler
 

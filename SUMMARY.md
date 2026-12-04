@@ -84,6 +84,7 @@
   - [06 其它](<./06 Android/06 其它/README.md>)
     - [01 其它](<./06 Android/06 其它/01 其它.md>)
     - [02 SQLite原理与键值存储框架对比](<./06 Android/06 其它/02 SQLite原理与键值存储框架对比.md>)
+    - [03 性能工具使用](<./06 Android/06 其它/03 性能工具使用.md>)
 - [07 Ai](<./07 Ai/README.md>)
   - [00 Ai基础概念](<./07 Ai/00 Ai基础概念.md>)
   - [01 Codex 型通用 Agent 的工作方式](<./07 Ai/01 Codex 型通用 Agent 的工作方式.md>)
