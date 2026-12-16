@@ -43,6 +43,22 @@ ContextImpl
 
 `SplitCompat.installActivity(this)` 的作用，就是确保当前 Activity 实际使用的 `AssetManager` 包含动态模块的资源路径。
 
+## 与国内插件化的区别
+
+核心区别就是GP只会处理插件下载请求。
+
+- 同一应用的模块 A 正在下载时，再为模块 B 调用 `startInstall()`，Play 商店可能拒绝第二个请求，应用会收到 `ACTIVE_SESSIONS_LIMIT_EXCEEDED`。
+- 一次请求同时安装 A、B 时，应用看到的是整个会话的下载进度。
+- 国内插件化方案可以并行下载。
+
+| 对比项 | Google DF（按需交付） | 宿主插件化（以 Shadow 为例） |
+| --- | --- | --- |
+| 构建与分发 | Base 和 Feature 打进同一个 AAB。宿主通过 `SplitInstallManager` 按模块名请求，Google Play 下发与当前应用版本匹配的 split APK。 | 业务功能单独构建为插件包，可以随宿主内置，也可以由业务方的分发服务下发。宿主负责选择兼容的插件版本。 |
+| 代码与资源 | Feature split 属于同一个已安装应用。运行中新增模块时，SplitCompat 可帮助当前进程访问其中的类和资源。 | 宿主集成插件框架。Shadow 通过插件 ClassLoader 加载业务类，并为插件提供能读取其布局、字符串等资源的 Context。 |
+| Activity 启动 | 在 Feature 的 Manifest 声明业务 Activity。模块安装完成后，宿主可以通过显式 Intent 按类名启动它。 | 宿主在 Manifest 中预先声明容器 Activity。系统启动容器，框架再把生命周期回调转给对应的插件页面。 |
+
+**以修复扫码页面为例。** 如果修复只改了扫码模块的代码，DF 仍需发布更高 `versionCode` 的 AAB。停留在旧版应用的用户，即使第一次下载扫码模块，拿到的也是与旧版匹配的实现。采用 Shadow 时，只要修复仍使用旧宿主已有的接口和容器能力，就可以向这些用户单独下发新版扫码插件。如果修复依赖宿主新增的相机接口，就需要先升级宿主。
+
 # DF 基础
 
 ## `com.android.dynamic-feature` 是什么
@@ -446,6 +462,17 @@ private fun requestUserConfirmation(state: SplitInstallSessionState) {
 ```
 
 确认结果通过 `onActivityResult()` 返回；用户同意后，安装流程继续，最终仍以状态监听结果为准。
+
+### 下载失败怎么处理？一个模块会不会堵住后面所有模块？
+
+**一个模块失败不会永久占用 Google Play 的安装会话。** 后面的模块能否继续，要看它们是否在同一次请求里，以及业务是否依赖失败的模块。
+
+- **一次请求安装 A 和 B**：两个模块共用一个会话。如果会话进入 `FAILED`，本次请求已经结束。需要单独使用 B 时，先查 `installedModules`。如果 B 尚未安装且可以独立使用，就单独请求 B。[安装会话 API](https://developer.android.com/reference/com/google/android/play/core/splitinstall/SplitInstallSessionState)
+- **分别请求 A 和 B**：如果 A 正在下载，Play 可能以 `ACTIVE_SESSIONS_LIMIT_EXCEEDED` 拒绝 B。即使 A 随后失败，被拒绝的 B 也不会自动开始。应用应在 A 进入 `INSTALLED`、`FAILED` 或 `CANCELED` 后重新提交仍然需要的 B。若业务队列只在 A 成功时才取下一项，一次失败就会让后面的任务一直等待。[Google Play 按需安装与错误处理](https://developer.android.com/guide/playcore/feature-delivery/on-demand#handle_request_errors)
+
+实现时要处理两个失败入口。提交请求失败时，在 `addOnFailureListener` 中读取 `SplitInstallException.errorCode`。请求已受理后，在状态监听器收到 `FAILED` 时读取 `state.errorCode()`。网络错误可等网络恢复后重试，空间不足应提示用户清理空间。失败任务可以留待重试，同时让没有依赖关系的下一项继续。若 B 必须依赖 A，业务应等 A 安装成功后再启用 B。[官方错误码说明](https://developer.android.com/reference/com/google/android/play/core/splitinstall/model/SplitInstallErrorCode)
+
+国内插件化的行为取决于宿主下载器。例如 Qigsaw 约定同一组内的所有文件下载完成才算整组成功。一个文件失败时，其他独立任务是否继续，由接入方的下载器和队列策略决定。[Qigsaw 插件下载器约定](https://github.com/iqiyi/Qigsaw/wiki#插件下载器)
 
 ## 恢复安装会话
 

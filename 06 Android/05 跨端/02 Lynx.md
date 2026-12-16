@@ -33,6 +33,127 @@ lynxView.loadTemplate(page.build())
 
 > 简单理解：BTS 算出界面要怎么变，MTS 把变化落实到 Element 树上。
 
+# 基本使用
+
+## JSX
+
+JSX 是 JavaScript 的语法扩展，可以在函数里用标签描述界面。
+
+> ReactLynx 用小写的 `<view>`、`<text>` 表示 Lynx 内置元素，用大写开头的 `<Counter />` 引用自己定义的组件。
+
+```jsx
+import { root, useState } from '@lynx-js/react';
+
+function CountLabel({ count }) {
+  return <text>点击次数：{count}</text>;
+}
+
+function Counter() {
+  const [count, setCount] = useState(0);
+
+  return (
+    <view style="display: flex; flex-direction: column; padding: 24px;">
+      <CountLabel count={count} />
+      <view style="margin-top: 16px;" bindtap={() => setCount(n => n + 1)}>
+        <text>加一</text>
+      </view>
+    </view>
+  );
+}
+
+root.render(<Counter />);
+```
+
+- **组件与 props**　`Counter` 和 `CountLabel` 都是函数组件，返回的 JSX 描述它们要显示的内容。`root.render(<Counter />)` 把计数器挂载到页面。`<CountLabel count={count} />` 中，左边的 `count` 是传给子组件的属性名，右边的 `{count}` 取父组件当前的值。子组件通过参数 `{ count }` 读取这个只读输入，这类输入统称为 props。
+- **状态与点击**　state 是组件自己保存、可随交互变化的数据。`useState(0)` 给计数设初值，并返回当前值 `count` 和更新函数 `setCount`。第一次点「加一」时，`bindtap` 回调里的 `n => n + 1` 根据上一次的值 `0` 算出 `1`。ReactLynx 重新渲染 `Counter`，`CountLabel` 收到新的 prop，页面显示「点击次数：1」。
+
+## useEffect
+
+`useState`、`useEffect` 这类函数称为 Hook，让函数组件可以保存状态、订阅事件或在渲染后执行操作。把 Hook 写在函数组件或自定义 Hook 的顶层，每次渲染都按相同的顺序调用。
+
+```jsx
+import { useEffect, useLynxGlobalEventListener, useState } from '@lynx-js/react';
+
+function AndroidMessage() {
+  const [message, setMessage] = useState('等待 Android 发来消息');
+  useLynxGlobalEventListener('AndroidMessage', setMessage);
+
+  useEffect(() => {
+    NativeModules.DemoBridge.postMessage('页面已就绪');
+  }, []);
+
+  return <text>{message}</text>;
+}
+```
+
+### 组件挂载
+
+首次打开页面时，Android 调用 `lynxView.loadTemplate(...)` 加载页面包。页面入口执行 `root.render(...)` 后，ReactLynx 开始渲染组件树。如果 `Counter` 的 JSX 中包含 `<AndroidMessage />`，ReactLynx 就会创建一个 `AndroidMessage` 实例并把它加入树中，这一步叫作该组件的**挂载**。随后它的 effect 在后台线程执行，通过 `DemoBridge` 发送一次「页面已就绪」。
+
+这里的次数按**组件实例**计算。即使点了十次「加一」，或 Android 连续发来十条消息，页面更新时仍沿用原来的 `AndroidMessage` 实例，通知累计还是 **1 次**。如果关闭这个 Activity 再重新打开，旧页面已销毁，新页面会挂载一个新实例，再发送一次，两次打开累计 **2 次**。
+
+同一次页面加载也可以多次挂载子组件。例如父组件写成 `{showMessage && <AndroidMessage />}`，打开开关会挂载消息组件，关闭开关会将它卸载，再打开会挂载一个新实例。这样 `loadTemplate` 只调用了 **1 次**，消息组件的就绪通知却发送了 **2 次**。
+
+### 回调时机
+
+`useEffect` 的第二个参数是依赖数组。回调中用到的 props 和 state 应当列入依赖。
+
+| 写法 | 回调何时执行 |
+| --- | --- |
+| `useEffect(fn, [])` | 每个新组件实例挂载后执行一次。同一实例后续更新时，回调不会重跑。 |
+| `useEffect(fn, [count])` | 首次挂载后执行，之后每当 `count` 变化再执行，适合把最新计数同步给宿主。 |
+| `useEffect(fn)` | 首次挂载以及该组件每次重新渲染并提交更新后都执行。 |
+
+如果 effect 启动了定时器，可以在回调末尾写 `return () => clearInterval(timerId)`。返回的是**清理函数**，ReactLynx 会在下次重新执行这个 effect 前调用它，组件从页面移除（卸载）时也会调用它。
+
+## useRef
+
+`useRef(initialValue)` 让组件在多次渲染之间记住一个值。例如，`const hasLogged = useRef(false)` 会得到一个带有 `.current` 属性的对象，初值是 `false`。只要还是同一个组件实例，每次渲染拿到的都是同一个 ref 对象。
+
+假设计数器每次点击都要更新数字，但只在第一次点击时写一条 Logcat 日志。数字用 `useState` 保存，「是否写过日志」用 `useRef` 保存。
+
+```jsx
+import { useRef, useState } from '@lynx-js/react';
+
+function Counter() {
+  const [count, setCount] = useState(0);
+  const hasLogged = useRef(false);
+
+  function handleTap() {
+    setCount(previous => previous + 1);
+    if (!hasLogged.current) {
+      hasLogged.current = true;
+      NativeModules.DemoBridge.log('第一次点击加一');
+    }
+  }
+
+  return (
+    <view>
+      <text>点击次数：{count}</text>
+      <view bindtap={handleTap}><text>加一</text></view>
+    </view>
+  );
+}
+```
+
+### useState和useRef的区别
+
+| | `useState` | `useRef` |
+| --- | --- | --- |
+| 怎样更新 | 调用 `setCount(...)`。当前回调读到的 `count` 仍是本次渲染的值，新值在下一次渲染中可见。 | 直接给 `hasLogged.current` 赋值，在同一个回调里就能读到新值。 |
+| 什么时候用 | 值的变化需要显示在界面上，例如计数变化后要更新文字。 | 只需为后续回调保存数据，例如首次点击标记或定时器 ID。修改 `.current` 本身不会触发渲染。 |
+
+**ref 的生命周期取决于它属于哪个组件实例。** 如果要记录「本页是否挂载过计时器」，把标记放在持续挂载的父组件 `Counter` 里，子计时器反复开关都能保留这个记录。若把标记放在子计时器里，每次卸载后再挂载都会得到一个新的 ref。
+
+## 其他常用 Hook
+
+| Hook | 适用场景 |
+| --- | --- |
+| `useMemo` | 缓存计算结果。例如 `useMemo(() => filterItems(items, keyword), [items, keyword])` 可以在列表和关键词都没变时复用上次的筛选结果。 |
+| `useCallback` | 缓存函数引用。例如把点击回调传给用 `memo` 包装的子组件时，只要依赖没变，子组件就能收到同一个函数。 |
+
+
+
 # Lynx绘制机制
 
 ## 🌟总结
